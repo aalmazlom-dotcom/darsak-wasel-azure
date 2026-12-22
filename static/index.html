@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>درسك واصل</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Tahoma, Arial, sans-serif; background: #f3f6f5; color: #1d2b28; }
+    header { background: #0f5c4d; color: white; padding: 16px; }
+    header h1 { margin: 0; font-size: 22px; }
+    main { max-width: 700px; margin: auto; padding: 16px; }
+    .card { background: white; border: 1px solid #d5dfdc; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+    .card h3 { margin: 0 0 6px; }
+    .card p { margin: 4px 0; }
+    .course { color: #0f5c4d; font-weight: bold; }
+    .assignment { background: #f3f6f5; border-radius: 6px; padding: 12px; margin-top: 12px; }
+    label { display: block; margin-bottom: 12px; }
+    input, textarea { width: 100%; padding: 12px; margin-top: 4px; font: inherit; font-size: 16px; border: 1px solid #9fb0ab; border-radius: 6px; }
+    button, .button { display: inline-block; padding: 10px 16px; margin: 8px 0 0 6px; font: inherit; font-size: 15px; background: #0f5c4d; color: white; border: 0; border-radius: 6px; text-decoration: none; cursor: pointer; }
+    .light { background: #dfe9e6; color: #0f5c4d; }
+    .danger { background: #b3261e; }
+    #message { min-height: 24px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <header><h1>درسك واصل</h1></header>
+
+  <main>
+    <p id="message" role="status"></p>
+
+    <section id="login-section" hidden>
+      <form id="login-form" class="card">
+        <h2>تسجيل الدخول</h2>
+        <label>الإيميل
+          <input id="email" type="email" dir="ltr" autocomplete="username" required>
+        </label>
+        <label>كلمة السر
+          <input id="password" type="password" dir="ltr" autocomplete="current-password" required>
+        </label>
+        <button>دخول</button>
+      </form>
+    </section>
+
+    <section id="lessons-section" hidden>
+      <p id="welcome"></p>
+      <button id="logout" class="light">خروج</button>
+
+      <form id="lesson-form" class="card" hidden>
+        <h2 id="form-title">إضافة درس</h2>
+        <label>عنوان الدرس
+          <input id="title" dir="auto" maxlength="200" required>
+        </label>
+        <label>المساق
+          <input id="course" dir="auto" maxlength="100" required>
+        </label>
+        <label>الوصف
+          <textarea id="description" dir="auto" rows="3"></textarea>
+        </label>
+        <button>حفظ</button>
+        <button id="cancel" type="button" class="light" hidden>إلغاء</button>
+      </form>
+
+      <h2>الدروس</h2>
+      <div id="lessons"></div>
+    </section>
+  </main>
+
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const errors = {
+      400: "تأكد من البيانات، ولازم يكون الملف PDF.",
+      401: "سجل دخول أولاً.",
+      403: "هاي العملية مش مسموحة إلك.",
+      404: "الدرس أو الملف مش موجود.",
+      413: "الملف كبير. أقصى حجم 10 ميجا.",
+    };
+    let user = null;
+    let editingId = null;
+
+    // ---------- Helpers ----------
+
+    async function api(path, method = "GET", data) {
+      const options = { method };
+      if (data instanceof FormData) {
+        options.body = data;
+      } else if (data) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(data);
+      }
+
+      let response;
+      try {
+        response = await fetch(path, options);
+      } catch {
+        throw new Error("ما في اتصال. جرب مرة ثانية.");
+      }
+      if (!response.ok) {
+        const error = new Error(errors[response.status] || "صار خطأ بالسيرفر.");
+        error.status = response.status;
+        throw error;
+      }
+      return response.json();
+    }
+
+    async function run(action) {
+      byId("message").textContent = "";
+      try {
+        await action();
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    function showMessage(text) {
+      byId("message").textContent = text;
+      byId("message").scrollIntoView({ block: "center" });
+    }
+
+    function addText(parent, tag, text, className = "") {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.dir = "auto";
+      element.className = className;
+      parent.append(element);
+    }
+
+    function addButton(parent, text, className, action) {
+      const button = document.createElement("button");
+      button.textContent = text;
+      button.className = className;
+      button.addEventListener("click", () => run(action));
+      parent.append(button);
+    }
+
+    function addLink(parent, text, url, fileName) {
+      const link = document.createElement("a");
+      link.textContent = text;
+      link.href = url;
+      link.className = "button";
+      if (fileName) link.download = fileName;
+      else link.target = "_blank";
+      parent.append(link);
+    }
+
+    // ---------- Pages ----------
+
+    function showLogin() {
+      user = null;
+      byId("login-section").hidden = false;
+      byId("lessons-section").hidden = true;
+    }
+
+    async function showLessonsPage(loggedInUser) {
+      user = loggedInUser;
+      const isTeacher = user.role === "teacher";
+      byId("login-section").hidden = true;
+      byId("lessons-section").hidden = false;
+      byId("lesson-form").hidden = !isTeacher;
+      byId("welcome").textContent = `أهلاً ${user.name} (${isTeacher ? "مدرس" : "طالب"})`;
+      resetForm();
+      await loadLessons();
+    }
+
+    async function loadLessons() {
+      const lessons = await api("/api/lessons");
+           savedPdfs = await listSavedPdfs();
+      byId("lessons").replaceChildren();
+      for (const lesson of lessons.reverse()) showLesson(lesson);
+    }
+
+    function showLesson(lesson) {
+      const card = document.createElement("article");
+      card.className = "card";
+      addText(card, "h3", lesson.title);
+      addText(card, "p", lesson.course, "course");
+      addText(card, "p", lesson.description);
+
+      const pdfUrl = `/api/lessons/${lesson.id}/pdf`;
+      if (lesson.pdf_name) {
+        addLink(card, "فتح الملف", pdfUrl);
+        addLink(card, "تنزيل", pdfUrl, lesson.pdf_name);
+        const isSaved = savedPdfs.has(pdfUrl);
+        if (isSaved) addText(card, "p", "✓ محفوظ بدون نت", "course");
+        addButton(card, isSaved ? "تحديث المحفوظ" : "حفظ بدون نت", "light", () => savePdfOffline(pdfUrl));
+      }
+      if (user.role === "teacher" && lesson.teacher_id === user.id) {
+        addButton(card, lesson.pdf_name ? "تبديل PDF" : "رفع PDF", "light", () => choosePdf(pdfUrl));
+        addButton(card, "تعديل", "light", () => startEdit(lesson));
+        addButton(card, "حذف", "danger", () => deleteLesson(lesson));
+      }
+           showAssignments(card, lesson); 
+         byId("lessons").append(card);
+    }
+    // ---------- Assignments ----------
+
+    function showAssignments(card, lesson) {
+      const isOwner = user.role === "teacher" && lesson.teacher_id === user.id;
+      for (const item of lesson.assignments || []) {
+        const box = document.createElement("div");
+        box.className = "assignment";
+        addText(box, "strong", `واجب: ${item.title}`);
+        addText(box, "p", item.details);
+        addText(box, "p", `آخر موعد: ${item.due_date}`);
+        if (isOwner) addButton(box, "حذف الواجب", "danger", () => deleteAssignment(item));
+        addSubmissionButtons(box, item, isOwner);
+        card.append(box);
+      }
+      if (isOwner) addButton(card, "إضافة واجب", "light", () => openAssignmentForm(card, lesson));
+    }
+
+    function openAssignmentForm(card, lesson) {
+      if (card.querySelector("form")) return;
+      const form = document.createElement("form");
+      form.className = "assignment";
+      form.innerHTML = `
+        <label>عنوان الواجب <input name="title" dir="auto" maxlength="200" required></label>
+        <label>المطلوب <textarea name="details" dir="auto" rows="3"></textarea></label>
+        <label>آخر موعد <input name="due_date" type="date" required></label>
+        <button>حفظ الواجب</button>`;
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        run(async () => {
+          const data = Object.fromEntries(new FormData(form));
+          await api(`/api/lessons/${lesson.id}/assignments`, "POST", data);
+          await loadLessons();
+          showMessage("انضاف الواجب.");
+        });
+      });
+      card.append(form);
+    }
+
+    async function deleteAssignment(item) {
+      if (!confirm(`متأكد بدك تحذف "${item.title}"؟`)) return;
+      await api(`/api/assignments/${item.id}`, "DELETE");
+      await loadLessons();
+      showMessage("انحذف الواجب.");
+    }
+        // ---------- Submissions ----------
+
+    function addSubmissionButtons(box, item, isOwner) {
+      if (user.role === "student") {
+        addButton(box, "تسليم الحل", "", () => openSubmissionForm(box, item));
+      }
+      if (isOwner) {
+        addButton(box, "حلول الطلاب", "light", () => showSubmissions(box, item));
+      }
+    }
+
+    function showSubmission(parent, submission) {
+      const time = new Date(`${submission.submitted_at}Z`).toLocaleString("ar");
+            addText(parent, "p", submission.student, "course");
+      addText(parent, "p", `وقت التسليم: ${time}`);
+      if (submission.answer) addText(parent, "p", submission.answer);
+      if (submission.pdf_name) {
+        addLink(parent, "فتح ملف الحل", `/api/submissions/${submission.id}/pdf`);
+      }
+    }
+
+    async function openSubmissionForm(box, item) {
+      if (box.querySelector("form")) return;
+      const [mine] = await api(`/api/assignments/${item.id}/submissions`);
+      const form = document.createElement("form");
+      form.innerHTML = `
+        <div class="current"></div>
+        <label>حلك <textarea name="answer" dir="auto" rows="4"></textarea></label>
+        <label>أو ملف PDF <input name="pdf" type="file" accept="application/pdf"></label>
+        <button>إرسال الحل</button>`;
+      if (mine) {
+        const current = form.querySelector(".current");
+        addText(current, "p", "سلمت قبل هيك. إذا أرسلت مرة ثانية بيتبدل الحل القديم.");
+        showSubmission(current, mine);
+        form.elements.answer.value = mine.answer;
+      }
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        run(async () => {
+          await api(`/api/assignments/${item.id}/submission`, "POST", new FormData(form));
+          form.remove();
+          showMessage("انبعث حلك.");
+        });
+      });
+      box.append(form);
+    }
+
+    async function showSubmissions(box, item) {
+      const submissions = await api(`/api/assignments/${item.id}/submissions`);
+      box.querySelector(".submissions")?.remove();
+      const list = document.createElement("div");
+      list.className = "submissions";
+      if (!submissions.length) addText(list, "p", "ما في حلول لسه.");
+      for (const submission of submissions) showSubmission(list, submission);
+      box.append(list);
+    }       
+ // ---------- Offline files ----------
+
+    let savedPdfs = new Set();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+
+    async function listSavedPdfs() {
+      if (!("caches" in window)) return new Set();
+      const cache = await caches.open("darsak-pdfs");
+      const requests = await cache.keys();
+      return new Set(requests.map((request) => new URL(request.url).pathname));
+    }
+
+    async function savePdfOffline(pdfUrl) {
+      showMessage("جاري الحفظ...");
+      try {
+        const response = await fetch(`${pdfUrl}?fresh=1`);
+        if (!response.ok) throw new Error();
+        const pdfs = await caches.open("darsak-pdfs");
+        await pdfs.put(pdfUrl, response);
+        const data = await caches.open("darsak-data");
+        await data.addAll(["/", "/api/me", "/api/lessons"]);
+      } catch {
+        throw new Error("ما انحفظ الملف. تأكد من الاتصال وجرب مرة ثانية.");
+      }
+      await loadLessons();
+      showMessage("انحفظ الملف، وبتقدر تفتحه بدون نت.");
+    }
+
+    async function clearOfflineData() {
+      if (!("caches" in window)) return;
+      await caches.delete("darsak-pdfs");
+      await caches.delete("darsak-data");
+    }
+    // ---------- Teacher actions ----------
+
+    function resetForm() {
+      editingId = null;
+      byId("lesson-form").reset();
+      byId("form-title").textContent = "إضافة درس";
+      byId("cancel").hidden = true;
+    }
+
+    function startEdit(lesson) {
+      editingId = lesson.id;
+      byId("title").value = lesson.title;
+      byId("course").value = lesson.course;
+      byId("description").value = lesson.description;
+      byId("form-title").textContent = "تعديل الدرس";
+      byId("cancel").hidden = false;
+      byId("lesson-form").scrollIntoView();
+    }
+
+    async function saveLesson() {
+      const data = {
+        title: byId("title").value,
+        course: byId("course").value,
+        description: byId("description").value,
+      };
+      if (editingId) await api(`/api/lessons/${editingId}`, "PUT", data);
+      else await api("/api/lessons", "POST", data);
+      resetForm();
+      await loadLessons();
+      showMessage("انحفظ الدرس.");
+    }
+
+    async function deleteLesson(lesson) {
+      if (!confirm(`متأكد بدك تحذف "${lesson.title}"؟`)) return;
+      await api(`/api/lessons/${lesson.id}`, "DELETE");
+      if (editingId === lesson.id) resetForm();
+      await loadLessons();
+      showMessage("انحذف الدرس.");
+    }
+
+    function choosePdf(pdfUrl) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/pdf";
+      input.addEventListener("change", () => run(async () => {
+        const data = new FormData();
+        data.append("pdf", input.files[0]);
+        showMessage("جاري رفع الملف...");
+        await api(pdfUrl, "POST", data);
+        await loadLessons();
+        showMessage("انرفع الملف.");
+      }));
+      input.click();
+    }
+
+    // ---------- Events ----------
+
+    byId("login-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      run(async () => {
+        let loggedInUser;
+        try {
+          loggedInUser = await api("/api/login", "POST", {
+            email: byId("email").value,
+            password: byId("password").value,
+          });
+        } catch (error) {
+          if (error.status === 401) throw new Error("الإيميل أو كلمة السر غلط.");
+          throw error;
+        }
+        byId("password").value = "";
+        await showLessonsPage(loggedInUser);
+      });
+    });
+
+    byId("lesson-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      run(saveLesson);
+    });
+
+    byId("cancel").addEventListener("click", resetForm);
+
+    byId("logout").addEventListener("click", () => run(async () => {
+      await api("/api/logout", "POST");
+      await clearOfflineData();
+      showLogin();
+    }));
+
+    run(async () => {
+      try {
+        await showLessonsPage(await api("/api/me"));
+      } catch (error) {
+        showLogin();
+        if (error.status !== 401) throw error;
+      }
+    });
+  </script>
+</body>
+</html>
